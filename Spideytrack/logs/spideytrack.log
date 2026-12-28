@@ -1,0 +1,9 @@
+23:13:55  INFO     🎯 Jour à jouer : 722
+23:13:55  INFO     ═══════════════════════════════════════════════════════
+23:13:55  INFO       Tom Holland
+23:13:55  INFO     ═══════════════════════════════════════════════════════
+23:14:07  ERROR      ❌ Erreur : Page.wait_for_selector: Target page, context or browser has been closed
+Call log:
+  - waiting for locator("input[placeholder=\"Guess today's character\"]") to be visible
+
+23:14:07  INFO       🔄 Retry #1 dans 4.5s…
