@@ -2,9 +2,8 @@
 name: 🕷️ SpideyTrack — Daily Guess
 
 on:
-  # Activation quotidienne après validation
-  # schedule:
-  #   - cron: '0 2 * * *'
+  schedule:
+    - cron: '0 2 * * *' 
 
   workflow_dispatch:
     inputs:
