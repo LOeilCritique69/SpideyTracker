@@ -184,9 +184,7 @@ def existing_dates_in_db(db: dict) -> set[str]:
 def play_archive_day(char: CharacterConfig, day_date: datetime.date, is_ci: bool) -> GuessResult:
     images_dir = os.path.join(CACHE_IMAGES_DIR, char.images_dir)
     os.makedirs(images_dir, exist_ok=True)
-    shot_path = os.path.join(images_dir, f"{iso(day_date)}.png")
-    if os.path.exists(shot_path):
-        os.remove(shot_path)
+    shot_path = os.path.join(images_dir, f"{iso(day_date)}.webp")
 
     target_url = archive_url(day_date)
     last_error = None
@@ -279,7 +277,7 @@ def play_archive_day(char: CharacterConfig, day_date: datetime.date, is_ci: bool
                 is_wrong_char = detect_false_positive(page)
                 is_match = all_exact and not is_wrong_char
 
-                page.screenshot(path=shot_path)
+                base.save_capture_webp(page, shot_path)
                 context.close()
                 browser.close()
 
@@ -429,33 +427,56 @@ def run_merge(db: dict, cache: dict) -> tuple[dict, int]:
     # 3. Trier chronologiquement et réattribuer des numéros de jour 1..N.
     ordered_dates = sorted(by_date.keys())
 
-    # 4. Renommer les screenshots en 2 passes (temp puis final) pour éviter
-    #    tout écrasement croisé pendant la renumérotation.
-    temp_moves: list[tuple[str, str]] = []   # (temp_abs, final_abs)
+    # 4. Préparer les déplacements avant toute modification sur disque.
+    # Les anciens PNG conservent leur extension. Les nouvelles captures sont des WebP.
+    from copy import deepcopy
+    from pathlib import Path
+    by_date = deepcopy(by_date)
+    moves = []
+    sources = set()
     for new_day, date_iso in enumerate(ordered_dates, start=1):
-        slot = by_date[date_iso]
-        for key, c in slot["chars"].items():
-            char = CHARACTERS_BY_KEY[key]
-            old_path = c.get("screenshot")
-            if not old_path:
+        for key, c in by_date[date_iso]["chars"].items():
+            old = c.get("screenshot")
+            if not old:
                 continue
-            old_abs = old_path if os.path.isabs(old_path) else os.path.join(SCRIPT_DIR, old_path)
-            final_rel = f"marveldle/{char.images_dir}/day_{new_day:03}.png"
-            final_abs = os.path.join(SCRIPT_DIR, final_rel)
-            if not os.path.exists(old_abs):
-                log.warning("  ⚠️  Screenshot manquant sur disque, ignoré : %s", old_abs)
-                c["screenshot"] = final_rel  # on garde quand même la référence attendue
-                continue
-            if os.path.abspath(old_abs) == os.path.abspath(final_abs):
-                continue
-            tmp_abs = final_abs + f".tmp{new_day}"
-            os.makedirs(os.path.dirname(final_abs), exist_ok=True)
-            os.replace(old_abs, tmp_abs)
-            temp_moves.append((tmp_abs, final_abs))
-            c["screenshot"] = final_rel
-
-    for tmp_abs, final_abs in temp_moves:
-        os.replace(tmp_abs, final_abs)
+            src = (Path(SCRIPT_DIR) / old).resolve()
+            suffix = src.suffix.lower()
+            if (not src.is_relative_to(Path(DB_DIR).resolve()) or not src.is_file()
+                    or suffix not in (".webp", ".png") or src in sources):
+                raise ValueError(f"Capture invalide, absente ou répétée : {src}")
+            sources.add(src)
+            folder = CHARACTERS_BY_KEY[key].images_dir
+            rel = f"marveldle/{folder}/day_{new_day:03}{suffix}"
+            dst = (Path(SCRIPT_DIR) / rel).resolve()
+            if not dst.is_relative_to(Path(DB_DIR).resolve()):
+                raise ValueError(f"Destination hors archives : {dst}")
+            c["screenshot"] = rel
+            if src != dst:
+                moves.append((src, dst))
+    for src, dst in moves:
+        if dst.exists() and dst not in sources:
+            raise ValueError(f"Destination déjà occupée : {dst}")
+        dst.parent.mkdir(parents=True, exist_ok=True)
+    if moves:
+        # Répertoire unique conservé en cas de problème de restauration.
+        from tempfile import mkdtemp
+        staging = Path(mkdtemp(prefix="renumerotation-", dir=DB_DIR))
+        pending, done = [], []
+        try:
+            for i, (src, dst) in enumerate(moves):
+                tmp = staging / str(i)
+                os.replace(src, tmp)
+                pending.append((src, tmp, dst))
+            for src, tmp, dst in pending:
+                os.replace(tmp, dst)
+                done.append((tmp, dst))
+        except BaseException:
+            for tmp, dst in reversed(done):
+                os.replace(dst, tmp)
+            for src, tmp, dst in reversed(pending):
+                os.replace(tmp, src)
+            raise
+        staging.rmdir()
 
     # 5. Construire la nouvelle base.
     new_db = {"meta": db.get("meta", {"version": 2}), "days": {}}

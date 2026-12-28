@@ -306,14 +306,42 @@ def _retry_wait(attempt: int) -> float:
     return base + random.uniform(0, RETRY_JITTER_SECONDS)
 
 
+def save_capture_webp(page, shot_path):
+    """Valider le WebP avant de remplacer une capture existante."""
+    from io import BytesIO
+    from tempfile import NamedTemporaryFile
+    from PIL import Image
+
+    raw = page.screenshot(type="png")
+    with Image.open(BytesIO(raw)) as im:
+        if im.format != "PNG":
+            raise ValueError("Format de capture inattendu")
+        size = im.size
+        buf = BytesIO()
+        im.save(buf, "WEBP", quality=90, method=6)
+    if buf.tell() < MIN_SCREENSHOT_BYTES:
+        raise ValueError("Capture WebP suspecte")
+    with Image.open(buf) as check:
+        check.load()
+        if check.format != "WEBP" or check.size != size:
+            raise ValueError("Capture WebP invalide")
+    tmp = None
+    try:
+        with NamedTemporaryFile(dir=os.path.dirname(shot_path), delete=False) as f:
+            tmp = f.name
+            f.write(buf.getvalue())
+        os.replace(tmp, shot_path)
+    finally:
+        if tmp and os.path.exists(tmp):
+            os.unlink(tmp)
+
+
 def play_character(char: CharacterConfig, day: int, is_ci: bool) -> GuessResult:
     """Joue le Marveldle du jour pour un personnage donné, avec retries."""
     images_dir = os.path.join(DB_DIR, char.images_dir)
     os.makedirs(images_dir, exist_ok=True)
-    shot_path = os.path.join(images_dir, f"day_{day:03}.png")
-    shot_rel_path = f"marveldle/{char.images_dir}/day_{day:03}.png"
-    if os.path.exists(shot_path):
-        os.remove(shot_path)
+    shot_path = os.path.join(images_dir, f"day_{day:03}.webp")
+    shot_rel_path = f"marveldle/{char.images_dir}/day_{day:03}.webp"
 
     last_error = None
     for attempt in range(MAX_RETRIES + 1):
@@ -418,7 +446,7 @@ def play_character(char: CharacterConfig, day: int, is_ci: bool) -> GuessResult:
                 if all_exact and is_wrong_char:
                     log.info("  ⚠️  7/7 exacts MAIS faux positif détecté — mauvais Spider-Man.")
 
-                page.screenshot(path=shot_path)
+                save_capture_webp(page, shot_path)
                 context.close()
                 browser.close()
 
